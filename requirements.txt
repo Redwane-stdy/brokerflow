@@ -1,0 +1,5 @@
+aiokafka
+aio_pika
+fastapi
+rich
+uvicorn

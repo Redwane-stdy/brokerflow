@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>brokerflow — live dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117; --bg2: #1a1d27; --bg3: #222533;
+      --border: #2e3148;
+      --text: #e2e4f0; --text2: #8b8fa8;
+      --kafka: #7c6ef5; --rabbit: #3b9ede;
+      --green: #34d399; --yellow: #fbbf24; --red: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text); font-family: 'Inter', system-ui, sans-serif; min-height: 100vh; }
+    header { padding: 20px 32px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; }
+    header h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.3px; }
+    header h1 span { color: var(--kafka); }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 20px; font-weight: 500; background: var(--bg3); color: var(--text2); border: 1px solid var(--border); }
+    .badge.live { background: rgba(52,211,153,0.1); color: var(--green); border-color: rgba(52,211,153,0.3); }
+    main { padding: 28px 32px; display: grid; gap: 20px; max-width: 1280px; margin: 0 auto; }
+    .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .controls label { font-size: 13px; color: var(--text2); }
+    button { cursor: pointer; border: 1px solid var(--border); border-radius: 8px; padding: 7px 16px; font-size: 13px; font-weight: 500; transition: all .15s; }
+    .btn-kafka { background: rgba(124,110,245,0.15); color: var(--kafka); border-color: rgba(124,110,245,0.4); }
+    .btn-kafka:hover { background: rgba(124,110,245,0.25); }
+    .btn-rabbit { background: rgba(59,158,222,0.15); color: var(--rabbit); border-color: rgba(59,158,222,0.4); }
+    .btn-rabbit:hover { background: rgba(59,158,222,0.25); }
+    .btn-both { background: var(--bg3); color: var(--text); }
+    .btn-both:hover { background: var(--border); }
+    select { background: var(--bg2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 13px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
+    .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; }
+    .card-label { font-size: 12px; color: var(--text2); margin-bottom: 6px; }
+    .card-value { font-size: 26px; font-weight: 600; letter-spacing: -0.5px; }
+    .card-sub { font-size: 12px; color: var(--text2); margin-top: 4px; }
+    .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    @media (max-width: 700px) { .charts { grid-template-columns: 1fr; } }
+    .chart-box { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+    .chart-box h3 { font-size: 13px; font-weight: 500; color: var(--text2); margin-bottom: 16px; }
+    .comparison { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+    .comparison h3 { font-size: 13px; font-weight: 500; color: var(--text2); margin-bottom: 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; color: var(--text2); padding: 8px 12px; border-bottom: 1px solid var(--border); font-weight: 500; }
+    td { padding: 10px 12px; border-bottom: 1px solid rgba(46,49,72,0.5); }
+    tr:last-child td { border-bottom: none; }
+    .k { color: var(--kafka); font-weight: 500; }
+    .r { color: var(--rabbit); font-weight: 500; }
+    .winner { font-size: 11px; padding: 2px 7px; border-radius: 10px; font-weight: 500; }
+    .w-kafka { background: rgba(124,110,245,0.15); color: var(--kafka); }
+    .w-rabbit { background: rgba(59,158,222,0.15); color: var(--rabbit); }
+    .w-tie { background: var(--bg3); color: var(--text2); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>broker<span>flow</span></h1>
+  <span class="badge live" id="status-badge">● connecting…</span>
+</header>
+
+<main>
+  <div class="controls">
+    <label>Simulate traffic:</label>
+    <button class="btn-kafka" onclick="sim('kafka', 800)">▶ Kafka (800 msg)</button>
+    <button class="btn-rabbit" onclick="sim('rabbitmq', 800)">▶ RabbitMQ (800 msg)</button>
+    <button class="btn-both" onclick="sim('kafka',800);setTimeout(()=>sim('rabbitmq',800),200)">▶ Both</button>
+    <label style="margin-left:12px">View:</label>
+    <select id="broker-select" onchange="updateView()">
+      <option value="kafka">Kafka</option>
+      <option value="rabbitmq">RabbitMQ</option>
+    </select>
+  </div>
+
+  <div class="cards">
+    <div class="card"><div class="card-label">Throughput (pub)</div><div class="card-value" id="kv-tput">—</div><div class="card-sub">msg/s</div></div>
+    <div class="card"><div class="card-label">Latency avg</div><div class="card-value" id="kv-avg">—</div><div class="card-sub">ms</div></div>
+    <div class="card"><div class="card-label">Latency p99</div><div class="card-value" id="kv-p99">—</div><div class="card-sub">ms</div></div>
+    <div class="card"><div class="card-label">Consumer lag</div><div class="card-value" id="kv-lag">—</div><div class="card-sub">messages</div></div>
+    <div class="card"><div class="card-label">Total published</div><div class="card-value" id="kv-pub">—</div><div class="card-sub">messages</div></div>
+    <div class="card"><div class="card-label">Total consumed</div><div class="card-value" id="kv-con">—</div><div class="card-sub">messages</div></div>
+  </div>
+
+  <div class="charts">
+    <div class="chart-box"><h3>Throughput over time (msg/s)</h3><canvas id="chart-tput" height="160"></canvas></div>
+    <div class="chart-box"><h3>Latency avg over time (ms)</h3><canvas id="chart-lat" height="160"></canvas></div>
+  </div>
+
+  <div class="comparison">
+    <h3>Kafka vs RabbitMQ — live comparison</h3>
+    <table>
+      <thead><tr><th>Metric</th><th><span class="dot" style="background:var(--kafka)"></span>Kafka</th><th><span class="dot" style="background:var(--rabbit)"></span>RabbitMQ</th><th>Winner</th></tr></thead>
+      <tbody id="cmp-body">
+        <tr><td colspan="4" style="color:var(--text2);text-align:center;padding:20px">Start a simulation to see comparison</td></tr>
+      </tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+const MAX_POINTS = 60;
+const tputData = { kafka: [], rabbitmq: [] };
+const latData  = { kafka: [], rabbitmq: [] };
+const labels   = [];
+let latestMetrics = {};
+let currentView = 'kafka';
+
+function mkChart(id, datasets) {
+  return new Chart(document.getElementById(id), {
+    type: 'line',
+    data: { labels, datasets },
+    options: {
+      animation: false,
+      responsive: true,
+      plugins: { legend: { labels: { color: '#8b8fa8', font: { size: 12 } } } },
+      scales: {
+        x: { ticks: { color: '#8b8fa8', maxTicksLimit: 8, font: { size: 11 } }, grid: { color: '#2e3148' } },
+        y: { ticks: { color: '#8b8fa8', font: { size: 11 } }, grid: { color: '#2e3148' } }
+      }
+    }
+  });
+}
+
+const chartTput = mkChart('chart-tput', [
+  { label: 'Kafka',     data: tputData.kafka,    borderColor: '#7c6ef5', backgroundColor: 'rgba(124,110,245,0.08)', tension: 0.3, pointRadius: 0, borderWidth: 2 },
+  { label: 'RabbitMQ', data: tputData.rabbitmq,  borderColor: '#3b9ede', backgroundColor: 'rgba(59,158,222,0.08)',  tension: 0.3, pointRadius: 0, borderWidth: 2 },
+]);
+const chartLat = mkChart('chart-lat', [
+  { label: 'Kafka',     data: latData.kafka,     borderColor: '#7c6ef5', backgroundColor: 'rgba(124,110,245,0.08)', tension: 0.3, pointRadius: 0, borderWidth: 2 },
+  { label: 'RabbitMQ', data: latData.rabbitmq,   borderColor: '#3b9ede', backgroundColor: 'rgba(59,158,222,0.08)',  tension: 0.3, pointRadius: 0, borderWidth: 2 },
+]);
+
+function updateView() {
+  currentView = document.getElementById('broker-select').value;
+}
+
+function push(arr, val) { arr.push(val); if (arr.length > MAX_POINTS) arr.shift(); }
+
+function applyMetrics(data) {
+  latestMetrics = data.metrics;
+  const now = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  if (labels.length >= MAX_POINTS) labels.shift();
+  labels.push(now);
+
+  ['kafka', 'rabbitmq'].forEach(b => {
+    const m = data.metrics[b];
+    if (!m) return;
+    push(tputData[b], +m.throughput_pub.toFixed(1));
+    push(latData[b],  +m.latency_avg_ms.toFixed(2));
+  });
+
+  chartTput.update('none');
+  chartLat.update('none');
+
+  const m = data.metrics[currentView];
+  if (m) {
+    document.getElementById('kv-tput').textContent = m.throughput_pub.toFixed(1);
+    document.getElementById('kv-avg').textContent  = m.latency_avg_ms.toFixed(2);
+    document.getElementById('kv-p99').textContent  = m.latency_p99_ms.toFixed(2);
+    document.getElementById('kv-lag').textContent  = m.lag;
+    document.getElementById('kv-pub').textContent  = m.total_published;
+    document.getElementById('kv-con').textContent  = m.total_consumed;
+  }
+
+  updateComparison(data.metrics);
+}
+
+function updateComparison(metrics) {
+  const k = metrics.kafka; const r = metrics.rabbitmq;
+  if (!k || !r || k.total_published === 0 && r.total_published === 0) return;
+
+  const rows = [
+    ['Throughput pub (msg/s)', k.throughput_pub.toFixed(1), r.throughput_pub.toFixed(1), true, false],
+    ['Latency avg (ms)',       k.latency_avg_ms.toFixed(2), r.latency_avg_ms.toFixed(2), false, true],
+    ['Latency p99 (ms)',       k.latency_p99_ms.toFixed(2), r.latency_p99_ms.toFixed(2), false, true],
+    ['Consumer lag',           k.lag, r.lag, false, true],
+    ['Total published',        k.total_published, r.total_published, true, false],
+  ];
+
+  document.getElementById('cmp-body').innerHTML = rows.map(([label, kv, rv, higherBetter, lowerBetter]) => {
+    const kn = +kv, rn = +rv;
+    let winner = 'tie';
+    if (higherBetter && kn !== rn) winner = kn > rn ? 'kafka' : 'rabbit';
+    if (lowerBetter  && kn !== rn) winner = kn < rn ? 'kafka' : 'rabbit';
+    const wLabel = winner === 'kafka' ? '<span class="winner w-kafka">Kafka</span>' :
+                   winner === 'rabbit' ? '<span class="winner w-rabbit">RabbitMQ</span>' :
+                   '<span class="winner w-tie">—</span>';
+    return `<tr><td>${label}</td><td class="k">${kv}</td><td class="r">${rv}</td><td>${wLabel}</td></tr>`;
+  }).join('');
+}
+
+function connectWS() {
+  const ws = new WebSocket(`ws://${location.host}/ws/metrics`);
+  ws.onopen = () => {
+    document.getElementById('status-badge').textContent = '● live';
+  };
+  ws.onmessage = e => applyMetrics(JSON.parse(e.data));
+  ws.onclose = () => {
+    document.getElementById('status-badge').textContent = '● reconnecting…';
+    setTimeout(connectWS, 2000);
+  };
+}
+
+async function sim(broker, n) {
+  await fetch(`/sim/${broker}/start?n=${n}`, { method: 'POST' });
+}
+
+connectWS();
+</script>
+</body>
+</html>
